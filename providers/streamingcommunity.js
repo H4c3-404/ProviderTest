@@ -316,17 +316,26 @@ function getPlaylist(embedUrl) {
 // ---------- diagnostic stream (visibile nella lista anche quando qualcosa fallisce) ----------
 
 function diagStream(stepLabel, details) {
-  // Ritorna uno pseudo-stream che l'app lista con titolo informativo.
-  // URL "about:blank" (non riproducibile), ma almeno l'utente vede il punto di rottura.
-  var body = '\uD83C\uDFAD StreamingCommunity - diagnostica\n' + stepLabel + '\n' + details;
+  // Pseudo-stream visibile nella lista Nuvio. L'app filtra URL "about:*" e
+  // vuole un URL HTTPS valido o un data: URL: usiamo un data URL HLS valido
+  // (playlist vuota) cosi' il nome e il titolo restano visibili.
+  // Non rimuoviamo notPlayable perche' alcune versioni di Nuvio lo rispettano
+  // mostrando comunque il nome; ma il grosso del messaggio va nel NAME, che
+  // e' sempre visibile nella lista anche prima del tap.
+  var safeDet = String(details || '').replace(/\s+/g, ' ').slice(0, 220);
+  var shortName = '\uD83D\uDEA7 SC [' + stepLabel + '] ' + safeDet;
+  // data URL per una playlist HLS vuota valida (M3U8 single-segment, poi ENDLIST).
+  // Evita qualsiasi tentativo di risoluzione DNS.
+  var emptyM3u8 = 'data:application/vnd.apple.mpegurl;base64,' +
+    'I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhULVgtTUVESUEtU0VRVUVOQ0U6MAojRVhULVgtRU5ETElTVAo=';
   return {
-    name: '\uD83D\uDEA7 SC diag: ' + stepLabel,
-    title: body,
-    size: body,
-    url: 'about:blank',
+    name: shortName,
+    title: '\uD83C\uDFAD StreamingCommunity - diagnostica\n' + stepLabel + '\n' + details,
+    size: stepLabel,
+    url: emptyM3u8,
     quality: 'diag',
     provider: 'streamingcommunity',
-    behaviorHints: { bingeGroup: 'streamingcommunity-diag', notPlayable: true }
+    behaviorHints: { bingeGroup: 'streamingcommunity-diag' }
   };
 }
 
