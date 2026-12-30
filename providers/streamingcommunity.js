@@ -1,5 +1,5 @@
 // StreamingCommunity - provider locale per NuvioTV / Nuvio Mobile.
-// v3-ping (2026-12-30)
+// v4-search-diag (2026-12-30)
 // Flow: TMDB -> /api/search SC -> pagina titolo (Inertia data-page) -> episodeId
 //       -> /iframe/{episodeId} -> embed VixCloud -> masterPlaylist -> HLS firmato.
 // Stile identico ai provider legacy (vixsrc.js / altadefinizione.js): ES5 + generator shim,
@@ -143,10 +143,17 @@ function parseInertia(html) {
 function scSearch(base, query) {
   return req(base + '/api/search?q=' + encodeURIComponent(query),
              { headers: scHeaders(base, base + '/', 'xhr') }).then(function (r) {
-    var j = null;
-    try { j = JSON.parse(r.text); } catch (e) { return []; }
-    if (!j) return [];
-    return Array.isArray(j.data) ? j.data : (Array.isArray(j) ? j : []);
+    var j = null, parseErr = '';
+    try { j = JSON.parse(r.text); } catch (e) { parseErr = (e && e.message) || 'parse'; }
+    var list = [];
+    if (j) list = Array.isArray(j.data) ? j.data : (Array.isArray(j) ? j : []);
+    return {
+      list: list,
+      status: r.status,
+      ctype: r.header('content-type') || '',
+      preview: String(r.text || '').replace(/\s+/g, ' ').slice(0, 180),
+      parseErr: parseErr
+    };
   });
 }
 
@@ -337,7 +344,7 @@ function pingStream(msg) {
   // riceve un invocazione di test. Se non compare in Nuvio, il JS non e'
   // stato caricato (cache plugin, errore di sintassi o manifest non aggiornato).
   return {
-    name: '\u2705 SC v3-ping ALIVE \u2022 ' + msg,
+    name: '\u2705 SC v4 ALIVE \u2022 ' + msg,
     title: 'StreamingCommunity provider caricato correttamente\n' + msg,
     size: 'ping',
     url: 'https://providertest-diag.invalid/sc/ping.m3u8',
@@ -370,11 +377,21 @@ function findStreams(tmdbId, mediaType, season, episode) {
       var query = info.title || info.originalTitle || '';
       if (!query) return [diagStream('Query vuota', trace.join('\n'))];
 
-      var results = yield scSearch(base, query);
-      trace.push('search results: ' + (results ? results.length : 0));
-      if (!results || !results.length) {
-        return [diagStream('SC search = 0 risultati', 'query="' + query + '"\n' + trace.join('\n') +
-          '\n(sito irraggiungibile, Cloudflare block o dominio cambiato - aggiorna domains.json)')];
+      var searchRes = yield scSearch(base, query);
+      var results = (searchRes && searchRes.list) || [];
+      trace.push('search HTTP ' + (searchRes ? searchRes.status : '?') +
+                 ' ctype=' + (searchRes ? searchRes.ctype : '?') +
+                 ' results=' + results.length);
+      if (!results.length) {
+        var preview = searchRes ? searchRes.preview : '';
+        var hint = '';
+        if (searchRes && searchRes.status === 403) hint = ' -> Cloudflare/WAF block';
+        else if (searchRes && searchRes.status === 404) hint = ' -> endpoint cambiato';
+        else if (searchRes && searchRes.status >= 300 && searchRes.status < 400) hint = ' -> redirect';
+        else if (searchRes && /text\/html/i.test(searchRes.ctype)) hint = ' -> HTML (challenge/parked)';
+        else if (searchRes && searchRes.parseErr) hint = ' -> JSON parse: ' + searchRes.parseErr;
+        return [diagStream('SC search vuoto' + hint, 'query="' + query + '"\n' + trace.join('\n') +
+          '\nresp preview: ' + preview)];
       }
 
       var picked = pickMatch(results, info, isTv);
