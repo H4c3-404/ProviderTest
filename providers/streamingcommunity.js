@@ -313,28 +313,82 @@ function getPlaylist(embedUrl) {
   });
 }
 
+// ---------- diagnostic stream (visibile nella lista anche quando qualcosa fallisce) ----------
+
+function diagStream(stepLabel, details) {
+  // Ritorna uno pseudo-stream che l'app lista con titolo informativo.
+  // URL "about:blank" (non riproducibile), ma almeno l'utente vede il punto di rottura.
+  var body = '\uD83C\uDFAD StreamingCommunity - diagnostica\n' + stepLabel + '\n' + details;
+  return {
+    name: '\uD83D\uDEA7 SC diag: ' + stepLabel,
+    title: body,
+    size: body,
+    url: 'about:blank',
+    quality: 'diag',
+    provider: 'streamingcommunity',
+    behaviorHints: { bingeGroup: 'streamingcommunity-diag', notPlayable: true }
+  };
+}
+
 // ---------- entry point ----------
 
 function findStreams(tmdbId, mediaType, season, episode) {
   return run(function* () {
+    var trace = [];
     try {
       var isTv = mediaType === 'tv' || mediaType === 'series';
       var s = parseInt(season, 10) || 1;
       var ep = parseInt(episode, 10) || 1;
+      trace.push('id=' + tmdbId + ' type=' + mediaType + (isTv ? ' S' + s + 'E' + ep : ''));
+
       var info = yield getInfo(tmdbId, isTv);
-      if (!info) { log('id non supportato: ' + tmdbId); return []; }
+      if (!info) {
+        return [diagStream('TMDB lookup fallito', 'tmdbId non supportato: ' + tmdbId + '\n' + trace.join('\n'))];
+      }
+      trace.push('TMDB OK: ' + info.title + ' (' + info.year + ')');
+
       var base = yield getBase();
+      trace.push('base: ' + base);
+
       var query = info.title || info.originalTitle || '';
-      if (!query) return [];
+      if (!query) return [diagStream('Query vuota', trace.join('\n'))];
+
       var results = yield scSearch(base, query);
+      trace.push('search results: ' + (results ? results.length : 0));
+      if (!results || !results.length) {
+        return [diagStream('SC search = 0 risultati', 'query="' + query + '"\n' + trace.join('\n') +
+          '\n(sito irraggiungibile, Cloudflare block o dominio cambiato - aggiorna domains.json)')];
+      }
+
       var picked = pickMatch(results, info, isTv);
-      if (!picked) { log('nessun match per "' + query + '"'); return []; }
+      if (!picked) {
+        return [diagStream('Nessun match', 'query="' + query + '"\n' + trace.join('\n') +
+          '\nprimi 3 risultati:\n' + results.slice(0, 3).map(function (r) {
+            return '  - ' + (r.name || r.title || '?') + ' (' + (r.last_air_date || r.release_date || '?').slice(0, 4) + ')';
+          }).join('\n'))];
+      }
+      trace.push('picked: ' + (picked.name || picked.title) + ' id=' + picked.id);
+
       var epObj = yield resolveEpisode(base, picked, s, ep, isTv);
-      if (!epObj) return [];
+      if (!epObj) {
+        return [diagStream('Episode resolve fallito', trace.join('\n') +
+          '\n(pagina titolo non caricata o Inertia data-page cambiato)')];
+      }
+      trace.push('episodeId: ' + epObj.episodeId);
+
       var embedUrl = yield getEmbedUrl(base, epObj.episodeId);
-      if (!embedUrl) return [];
+      if (!embedUrl) {
+        return [diagStream('Embed URL non trovato', trace.join('\n') +
+          '\n(endpoint /iframe cambiato o CSRF richiesto)')];
+      }
+      trace.push('embed: ' + embedUrl.slice(0, 80));
+
       var pl = yield getPlaylist(embedUrl);
-      if (!pl) return [];
+      if (!pl) {
+        return [diagStream('Playlist extraction fallita', trace.join('\n') +
+          '\n(window.masterPlaylist mancante o cambiato formato)')];
+      }
+      trace.push('playlist OK quality=' + (pl.quality || '?') + ' fhd=' + pl.canFhd);
 
       var quality = pl.canFhd ? '1080p' : (pl.quality ? pl.quality + (/^[0-9]+$/.test(pl.quality) ? 'p' : '') : '720p');
       var title = info.title || (isTv ? 'Serie' : 'Film');
@@ -363,7 +417,7 @@ function findStreams(tmdbId, mediaType, season, episode) {
       }];
     } catch (e) {
       log('errore: ' + (e && e.message ? e.message : e));
-      return [];
+      return [diagStream('Eccezione JS', (e && e.message ? e.message : String(e)) + '\n' + trace.join('\n'))];
     }
   });
 }
