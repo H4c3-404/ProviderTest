@@ -1,4 +1,5 @@
 // StreamingCommunity - provider locale per NuvioTV / Nuvio Mobile.
+// v3-ping (2026-12-30)
 // Flow: TMDB -> /api/search SC -> pagina titolo (Inertia data-page) -> episodeId
 //       -> /iframe/{episodeId} -> embed VixCloud -> masterPlaylist -> HLS firmato.
 // Stile identico ai provider legacy (vixsrc.js / altadefinizione.js): ES5 + generator shim,
@@ -316,26 +317,33 @@ function getPlaylist(embedUrl) {
 // ---------- diagnostic stream (visibile nella lista anche quando qualcosa fallisce) ----------
 
 function diagStream(stepLabel, details) {
-  // Pseudo-stream visibile nella lista Nuvio. L'app filtra URL "about:*" e
-  // vuole un URL HTTPS valido o un data: URL: usiamo un data URL HLS valido
-  // (playlist vuota) cosi' il nome e il titolo restano visibili.
-  // Non rimuoviamo notPlayable perche' alcune versioni di Nuvio lo rispettano
-  // mostrando comunque il nome; ma il grosso del messaggio va nel NAME, che
-  // e' sempre visibile nella lista anche prima del tap.
+  // Stream fittizio visibile nella lista Nuvio: URL HTTPS "finto" (dominio
+  // riservato .invalid, non risolve) accettato dall'UI che lo elenca col nome.
+  // Tutto il messaggio e' concentrato NEL NAME, che compare sempre.
   var safeDet = String(details || '').replace(/\s+/g, ' ').slice(0, 220);
-  var shortName = '\uD83D\uDEA7 SC [' + stepLabel + '] ' + safeDet;
-  // data URL per una playlist HLS vuota valida (M3U8 single-segment, poi ENDLIST).
-  // Evita qualsiasi tentativo di risoluzione DNS.
-  var emptyM3u8 = 'data:application/vnd.apple.mpegurl;base64,' +
-    'I0VYVE0zVQojRVhULVgtVkVSU0lPTjozCiNFWFQtWC1UQVJHRVREVVJBVElPTjoxMAojRVhULVgtTUVESUEtU0VRVUVOQ0U6MAojRVhULVgtRU5ETElTVAo=';
   return {
-    name: shortName,
+    name: '\uD83D\uDEA7 SC [' + stepLabel + '] ' + safeDet,
     title: '\uD83C\uDFAD StreamingCommunity - diagnostica\n' + stepLabel + '\n' + details,
     size: stepLabel,
-    url: emptyM3u8,
+    url: 'https://providertest-diag.invalid/sc/' + encodeURIComponent(stepLabel) + '.m3u8',
     quality: 'diag',
     provider: 'streamingcommunity',
     behaviorHints: { bingeGroup: 'streamingcommunity-diag' }
+  };
+}
+
+function pingStream(msg) {
+  // Ping sentinel: sempre ritornato come primo elemento quando il provider
+  // riceve un invocazione di test. Se non compare in Nuvio, il JS non e'
+  // stato caricato (cache plugin, errore di sintassi o manifest non aggiornato).
+  return {
+    name: '\u2705 SC v3-ping ALIVE \u2022 ' + msg,
+    title: 'StreamingCommunity provider caricato correttamente\n' + msg,
+    size: 'ping',
+    url: 'https://providertest-diag.invalid/sc/ping.m3u8',
+    quality: 'ping',
+    provider: 'streamingcommunity',
+    behaviorHints: { bingeGroup: 'streamingcommunity-ping' }
   };
 }
 
@@ -435,14 +443,24 @@ function findStreams(tmdbId, mediaType, season, episode) {
 var PROBE = { id: 'tt1375666', type: 'movie', season: null, episode: null };
 
 function getStreams(tmdbId, mediaType, season, episode) {
-  if (String(tmdbId || '').replace(/^tmdb:/i, '').trim() !== '603') return findStreams(tmdbId, mediaType, season, episode);
-  log('test Nuvio (603) -> ' + PROBE.id);
+  var rawId = String(tmdbId || '').replace(/^tmdb:/i, '').trim();
+  var isTest = rawId === '603' || rawId === '' || rawId === '0';
+  // Ping sentinel: ritornato per PRIMO quando siamo in test. Se non compare
+  // significa che Nuvio non ha caricato il JS (cache / sintassi / manifest).
+  var ping = pingStream('id=' + (rawId || '<empty>') + ' type=' + mediaType +
+                        (season ? ' S' + season + 'E' + episode : ''));
+  if (!isTest) return findStreams(tmdbId, mediaType, season, episode);
+  log('test Nuvio (' + rawId + ') -> ' + PROBE.id);
   return findStreams(PROBE.id, PROBE.type, PROBE.season, PROBE.episode).then(function (list) {
-    return (list || []).map(function (st) {
-      st.name += ' \uD83E\uDDEA';
-      st.title = '\uD83E\uDDEA Test Nuvio (603 -> titolo noto)\n' + st.title;
-      return st;
+    var out = [ping];
+    (list || []).forEach(function (st) {
+      st.name = '\uD83E\uDDEA ' + st.name;
+      st.title = '\uD83E\uDDEA Test Nuvio (' + rawId + ' -> ' + PROBE.id + ')\n' + st.title;
+      out.push(st);
     });
+    return out;
+  }).catch(function (e) {
+    return [ping, diagStream('Eccezione top-level', (e && e.message ? e.message : String(e)))];
   });
 }
 
